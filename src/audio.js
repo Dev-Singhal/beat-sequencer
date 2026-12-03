@@ -16,7 +16,29 @@ function envGain(ctx, time, peak, attack, decay, sustain = 0.0001) {
   return gain
 }
 
-export function triggerSound(ctx, dest, type, time) {
+const MAX_SAMPLE_SECONDS = 4
+
+function playSample(ctx, dest, buffer, time) {
+  const src = ctx.createBufferSource()
+  src.buffer = buffer
+  const gain = ctx.createGain()
+  gain.gain.setValueAtTime(0.9, time)
+  const length = Math.min(buffer.duration, MAX_SAMPLE_SECONDS)
+  if (buffer.duration > MAX_SAMPLE_SECONDS) {
+    gain.gain.setValueAtTime(0.9, time + length - 0.05)
+    gain.gain.linearRampToValueAtTime(0, time + length)
+  }
+  src.connect(gain).connect(dest)
+  src.start(time)
+  src.stop(time + length)
+}
+
+export function triggerSound(ctx, dest, type, time, samples) {
+  const sample = samples && samples.get(type)
+  if (sample) {
+    playSample(ctx, dest, sample, time)
+    return
+  }
   switch (type) {
     case 'hat': {
       const osc = ctx.createOscillator()
@@ -134,7 +156,7 @@ export function triggerSound(ctx, dest, type, time) {
   }
 }
 
-export function createEngine({ getPattern, getBpm, onStep }) {
+export function createEngine({ getPattern, getBpm, getSteps, getSamples, onStep }) {
   let ctx = null
   let master = null
   let timerId = null
@@ -162,20 +184,21 @@ export function createEngine({ getPattern, getBpm, onStep }) {
   function scheduleStep(step, time) {
     const pattern = getPattern()
     for (const [id, cells] of Object.entries(pattern)) {
-      if (cells[step]) triggerSound(ctx, master, id, time)
+      if (cells[step]) triggerSound(ctx, master, id, time, getSamples())
     }
   }
 
   function scheduler() {
     if (!playing || !ctx) return
     while (nextNoteTime < ctx.currentTime + scheduleAhead) {
+      if (currentStep >= getSteps()) currentStep = 0
       const step = currentStep
       const time = nextNoteTime
       scheduleStep(step, time)
       const delay = Math.max(0, (time - ctx.currentTime) * 1000)
       window.setTimeout(() => onStep(step), delay)
       nextNoteTime += secondsPerStep()
-      currentStep = (currentStep + 1) % 16
+      currentStep = (currentStep + 1) % getSteps()
     }
   }
 
@@ -202,7 +225,10 @@ export function createEngine({ getPattern, getBpm, onStep }) {
     async tap(type) {
       ensureContext()
       await ctx.resume()
-      triggerSound(ctx, master, type, ctx.currentTime)
+      triggerSound(ctx, master, type, ctx.currentTime, getSamples())
+    },
+    async decode(arrayBuffer) {
+      return ensureContext().decodeAudioData(arrayBuffer)
     },
   }
 }
@@ -240,7 +266,7 @@ function encodeMp3(audioBuffer) {
   return new Blob(chunks, { type: 'audio/mpeg' })
 }
 
-export async function renderPatternToMp3({ pattern, bpm, durationSeconds }) {
+export async function renderPatternToMp3({ pattern, bpm, durationSeconds, steps, samples }) {
   const sampleRate = 44100
   const totalSamples = Math.ceil(durationSeconds * sampleRate)
   const offlineCtx = new OfflineAudioContext(2, totalSamples, sampleRate)
@@ -253,10 +279,10 @@ export async function renderPatternToMp3({ pattern, bpm, durationSeconds }) {
   let step = 0
   while (time < durationSeconds) {
     for (const [id, cells] of Object.entries(pattern)) {
-      if (cells[step]) triggerSound(offlineCtx, master, id, time)
+      if (cells[step]) triggerSound(offlineCtx, master, id, time, samples)
     }
     time += stepDuration
-    step = (step + 1) % 16
+    step = (step + 1) % steps
   }
 
   const renderedBuffer = await offlineCtx.startRendering()
