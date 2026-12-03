@@ -9,7 +9,12 @@ import toms from './assets/icons/toms.png'
 
 export { default as wandIcon } from './assets/icons/wand.png'
 
-export const STEPS = 16
+export const DEFAULT_STEPS = 16
+export const MIN_STEPS = 4
+export const MAX_STEPS = 24
+
+export const MAX_CUSTOM_SOUNDS = 4
+export const CUSTOM_COLORS = ['#e8eef9', '#c6f432', '#ff9a8b', '#7df9ff']
 
 export const TRACKS = [
   { id: 'hat', name: 'Hi-hat', color: '#2ee6c8', icon: hat },
@@ -22,16 +27,30 @@ export const TRACKS = [
   { id: 'keys', name: 'Keys', color: '#ff2e9a', icon: keys },
 ]
 
-export function emptyPattern() {
-  return Object.fromEntries(TRACKS.map((track) => [track.id, Array(STEPS).fill(false)]))
+export const BUILT_IN_IDS = TRACKS.map((track) => track.id)
+
+export function emptyPattern(ids = BUILT_IN_IDS, steps = DEFAULT_STEPS) {
+  return Object.fromEntries(ids.map((id) => [id, Array(steps).fill(false)]))
 }
 
-export function randomPattern() {
-  const pattern = emptyPattern()
-  for (const track of TRACKS) {
-    for (let step = 0; step < STEPS; step += 1) {
-      pattern[track.id][step] = Math.random() < 0.2
+export function randomPattern(ids = BUILT_IN_IDS, steps = DEFAULT_STEPS) {
+  const pattern = emptyPattern(ids, steps)
+  for (const id of ids) {
+    for (let step = 0; step < steps; step += 1) {
+      pattern[id][step] = Math.random() < 0.2
     }
   }
   return pattern
+}
+
+// Grow (pad with empty steps) or shrink (drop from the end) every row.
+export function resizePattern(pattern, steps) {
+  return Object.fromEntries(
+    Object.entries(pattern).map(([id, cells]) => [
+      id,
+      cells.length >= steps
+        ? cells.slice(0, steps)
+        : [...cells, ...Array(steps - cells.length).fill(false)],
+    ]),
+  )
 }
