@@ -1,12 +1,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createEngine, renderPatternToMp3 } from './audio'
-import { ChevronIcon, DownloadIcon, PauseIcon, PlayIcon } from './icons'
-import { STEPS, TRACKS, emptyPattern, randomPattern, wandIcon } from './tracks'
+import {
+  ChevronIcon,
+  CloseIcon,
+  DownloadIcon,
+  MinusIcon,
+  PauseIcon,
+  PlayIcon,
+  PlusIcon,
+  WaveIcon,
+} from './icons'
+import {
+  CUSTOM_COLORS,
+  DEFAULT_STEPS,
+  MAX_CUSTOM_SOUNDS,
+  MAX_STEPS,
+  MIN_STEPS,
+  TRACKS,
+  emptyPattern,
+  randomPattern,
+  resizePattern,
+  wandIcon,
+} from './tracks'
 
 const BPM_OPTIONS = [80, 90, 100, 110, 120, 128, 136, 140, 146, 150, 160, 174]
+const MAX_FILE_BYTES = 10 * 1024 * 1024
 
 export default function App() {
-  const [pattern, setPattern] = useState(emptyPattern)
+  const [pattern, setPattern] = useState(() => emptyPattern())
+  const [steps, setSteps] = useState(DEFAULT_STEPS)
+  const [customTracks, setCustomTracks] = useState([])
+  const [soundError, setSoundError] = useState('')
+  const [isLoadingSound, setIsLoadingSound] = useState(false)
   const [bpm, setBpm] = useState(146)
   const [playing, setPlaying] = useState(false)
   const [currentStep, setCurrentStep] = useState(-1)
@@ -17,6 +42,13 @@ export default function App() {
 
   const patternRef = useRef(pattern)
   const bpmRef = useRef(bpm)
+  const stepsRef = useRef(steps)
+  const samplesRef = useRef(new Map())
+  const customCounterRef = useRef(0)
+  const fileInputRef = useRef(null)
+
+  const allTracks = useMemo(() => [...TRACKS, ...customTracks], [customTracks])
+  const trackIds = useMemo(() => allTracks.map((track) => track.id), [allTracks])
 
   const isPatternEmpty = useMemo(
     () => Object.values(pattern).every((cells) => cells.every((on) => !on)),
@@ -31,11 +63,17 @@ export default function App() {
     bpmRef.current = bpm
   }, [bpm])
 
+  useEffect(() => {
+    stepsRef.current = steps
+  }, [steps])
+
   const engine = useMemo(
     () =>
       createEngine({
         getPattern: () => patternRef.current,
         getBpm: () => bpmRef.current,
+        getSteps: () => stepsRef.current,
+        getSamples: () => samplesRef.current,
         onStep: setCurrentStep,
       }),
     [],
@@ -97,6 +135,50 @@ export default function App() {
     setCell(trackId, step, paintValueRef.current)
   }
 
+  function changeSteps(delta) {
+    const next = Math.min(MAX_STEPS, Math.max(MIN_STEPS, steps + delta))
+    if (next === steps) return
+    setSteps(next)
+    setPattern((prev) => resizePattern(prev, next))
+  }
+
+  async function handleSoundFile(event) {
+    const file = event.target.files && event.target.files[0]
+    event.target.value = ''
+    if (!file || customTracks.length >= MAX_CUSTOM_SOUNDS) return
+    setSoundError('')
+    if (file.size > MAX_FILE_BYTES) {
+      setSoundError('File is too large (max 10 MB)')
+      return
+    }
+    setIsLoadingSound(true)
+    try {
+      const buffer = await engine.decode(await file.arrayBuffer())
+      customCounterRef.current += 1
+      const id = `custom-${customCounterRef.current}`
+      const used = new Set(customTracks.map((track) => track.color))
+      const color = CUSTOM_COLORS.find((c) => !used.has(c)) ?? CUSTOM_COLORS[0]
+      const name = file.name.replace(/\.[^.]+$/, '') || 'Custom sound'
+      samplesRef.current.set(id, buffer)
+      setCustomTracks((prev) => [...prev, { id, name, color, custom: true }])
+      setPattern((prev) => ({ ...prev, [id]: Array(stepsRef.current).fill(false) }))
+    } catch {
+      setSoundError("Couldn't read that file as audio")
+    } finally {
+      setIsLoadingSound(false)
+    }
+  }
+
+  function removeCustomTrack(id) {
+    samplesRef.current.delete(id)
+    setCustomTracks((prev) => prev.filter((track) => track.id !== id))
+    setPattern((prev) => {
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+  }
+
   const [bpmOpen, setBpmOpen] = useState(false)
   const bpmRootRef = useRef(null)
 
@@ -144,6 +226,8 @@ export default function App() {
         pattern: patternRef.current,
         bpm: bpmRef.current,
         durationSeconds: downloadSeconds,
+        steps: stepsRef.current,
+        samples: samplesRef.current,
       })
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
@@ -224,12 +308,49 @@ export default function App() {
             )}
           </div>
 
+          <div className="stepper" role="group" aria-label="Number of steps">
+            <button
+              type="button"
+              className="pill pill-icon-only"
+              onClick={() => changeSteps(-1)}
+              disabled={steps <= MIN_STEPS}
+              title="Delete last column"
+              aria-label="Delete last column"
+            >
+              <span className="pill-rim">
+                <span className="pill-shadow" />
+                <span className="pill-face">
+                  <MinusIcon className="pill-icon" />
+                </span>
+              </span>
+            </button>
+            <div className="readout" aria-live="polite">
+              <span className="readout-label">Steps</span>
+              <span className="readout-value">{steps}</span>
+            </div>
+            <button
+              type="button"
+              className="pill pill-icon-only"
+              onClick={() => changeSteps(1)}
+              disabled={steps >= MAX_STEPS}
+              title="Add column"
+              aria-label="Add column"
+            >
+              <span className="pill-rim">
+                <span className="pill-shadow" />
+                <span className="pill-face">
+                  <PlusIcon className="pill-icon" />
+                </span>
+              </span>
+            </button>
+          </div>
+
           <div className="spacer" />
 
           <button
             type="button"
             className="pill"
-            onClick={() => setPattern(emptyPattern())}
+            onClick={() => setPattern(emptyPattern(trackIds, steps))}
             disabled={isPatternEmpty}
           >
             <span className="pill-rim">
@@ -239,7 +360,7 @@ export default function App() {
               </span>
             </span>
           </button>
-          <button type="button" className="pill pill-icon-only" onClick={() => setPattern(randomPattern())} title="Randomize pattern">
+          <button type="button" className="pill pill-icon-only" onClick={() => setPattern(randomPattern(trackIds, steps))} title="Randomize pattern">
             <span className="pill-rim">
               <span className="pill-shadow" />
               <span className="pill-face">
@@ -313,19 +434,36 @@ export default function App() {
           </div>
         )}
 
-        <div className="board">
-          {TRACKS.map((track) => (
+        <div className="board" style={{ '--steps': steps }}>
+          {allTracks.map((track) => (
             <div className="row" key={track.id}>
-              <button
-                type="button"
-                className="track-btn"
-                style={{ color: track.color }}
-                onClick={() => engine.tap(track.id)}
-                title={`Preview ${track.name}`}
-              >
-                <img src={track.icon} alt="" className="track-icon" />
-              </button>
-              {pattern[track.id].map((on, step) => {
+              <div className="track-slot">
+                <button
+                  type="button"
+                  className="track-btn"
+                  style={{ color: track.color }}
+                  onClick={() => engine.tap(track.id)}
+                  title={`Preview ${track.name}`}
+                >
+                  {track.custom ? (
+                    <WaveIcon className="track-icon track-icon-custom" />
+                  ) : (
+                    <img src={track.icon} alt="" className="track-icon" />
+                  )}
+                </button>
+                {track.custom && (
+                  <button
+                    type="button"
+                    className="track-remove"
+                    onClick={() => removeCustomTrack(track.id)}
+                    title={`Remove ${track.name}`}
+                    aria-label={`Remove ${track.name}`}
+                  >
+                    <CloseIcon />
+                  </button>
+                )}
+              </div>
+              {(pattern[track.id] ?? []).map((on, step) => {
                 const group = Math.floor(step / 4) % 2 === 0 ? 'group-a' : 'group-b'
                 return (
                   <button
@@ -352,9 +490,39 @@ export default function App() {
               })}
             </div>
           ))}
+
+          {customTracks.length < MAX_CUSTOM_SOUNDS && (
+            <div className="add-sound">
+              <button
+                type="button"
+                className="add-sound-btn"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isLoadingSound}
+                title="Add your own sound as a new row"
+                aria-label="Add custom sound"
+              >
+                <PlusIcon className="add-sound-icon" />
+              </button>
+              <span className={['add-sound-text', soundError ? 'error' : ''].filter(Boolean).join(' ')}>
+                {soundError ||
+                  (isLoadingSound
+                    ? 'Loading sound…'
+                    : `Add your own sound (${customTracks.length}/${MAX_CUSTOM_SOUNDS}) — mp3, wav, ogg`)}
+              </span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="audio/*"
+                className="file-input"
+                onChange={handleSoundFile}
+                aria-label="Upload a sound file"
+              />
+            </div>
+          )}
+
           <div className="step-numbers">
             <span className="gutter" />
-            {Array.from({ length: STEPS }, (_, step) => (
+            {Array.from({ length: steps }, (_, step) => (
               <span key={step} className={currentStep === step ? 'active' : ''}>
                 {step + 1}
               </span>
